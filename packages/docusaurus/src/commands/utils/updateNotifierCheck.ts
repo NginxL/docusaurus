@@ -14,23 +14,34 @@ import type {UpdateCheckCache} from './updateNotifier';
 const FetchTimeoutMs = 10_000;
 
 async function main(cacheFilePath: string): Promise<void> {
-  const latestVersion = await fetchLatestVersion();
-  const cache: UpdateCheckCache = {lastCheck: Date.now(), latestVersion};
+  const {latestVersion, canaryVersion} = await fetchDistTags();
+  const cache: UpdateCheckCache = {
+    lastCheck: Date.now(),
+    latestVersion,
+    ...(canaryVersion && {canaryVersion}),
+  };
   await outputFile(cacheFilePath, JSON.stringify(cache));
 }
 
-async function fetchLatestVersion(): Promise<string> {
+async function fetchDistTags(): Promise<{
+  latestVersion: string;
+  canaryVersion?: string;
+}> {
   const response = await fetch(
     'https://registry.npmjs.org/-/package/@docusaurus/core/dist-tags',
     {signal: AbortSignal.timeout(FetchTimeoutMs)},
   );
-  const {latest} = (await response.json()) as {latest?: string};
+  const {latest, canary} = (await response.json()) as {
+    latest?: string;
+    canary?: string;
+  };
   const latestVersion = semver.valid(latest);
   // Keep the previous cache when the registry returns an error
   if (!latestVersion) {
     throw new Error(`Unexpected latest version: ${latest}`);
   }
-  return latestVersion;
+  const canaryVersion = semver.valid(canary ?? '') ?? undefined;
+  return {latestVersion, canaryVersion};
 }
 
 void main(process.argv[2]!);

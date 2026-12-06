@@ -12,13 +12,18 @@ import semver from 'semver';
 import {logger} from '@docusaurus/logger';
 import {pathExists, readJSON} from '@docusaurus/fs';
 import {DOCUSAURUS_VERSION} from '@docusaurus/utils';
+import {getUpdateSuggestion} from './updateSuggestion';
 
 type SitePackageJson = {
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
 };
 
-export type UpdateCheckCache = {lastCheck: number; latestVersion: string};
+export type UpdateCheckCache = {
+  lastCheck: number;
+  latestVersion: string;
+  canaryVersion?: string;
+};
 
 const CheckIntervalMs = 24 * 60 * 60 * 1000;
 
@@ -36,25 +41,27 @@ export async function notifyUpdate(sitePkg: SitePackageJson): Promise<void> {
     return;
   }
 
-  const latestVersion = await getLatestVersion();
-  if (latestVersion && semver.gt(latestVersion, DOCUSAURUS_VERSION)) {
-    const upgradeCommand = await getUpgradeCommand(sitePkg);
+  const cache = await getUpdateCheckCache();
+  const suggestion = cache
+    ? getUpdateSuggestion(DOCUSAURUS_VERSION, {
+        latest: cache.latestVersion,
+        canary: cache.canaryVersion,
+      })
+    : undefined;
+  if (suggestion) {
+    const upgradeCommand = await getUpgradeCommand(sitePkg, suggestion.tag);
     logger.info`Update available ${logger.dim(
       DOCUSAURUS_VERSION,
-    )} → ${logger.green(latestVersion)}
+    )} → ${logger.green(suggestion.version)}
 
-To upgrade Docusaurus packages with the latest version, run the following command:
+To upgrade Docusaurus packages with the ${suggestion.tag} version, run the following command:
 code=${upgradeCommand}`;
     logger.newLine();
   }
 }
 
 function isUpdateNotifierDisabled(): boolean {
-  // We don't want to display update message for canary releases.
-  // See https://github.com/meta/docusaurus/issues/5378
-  const isCanary = DOCUSAURUS_VERSION.includes('-canary-');
   return (
-    isCanary ||
     'NO_UPDATE_NOTIFIER' in process.env ||
     process.env.NODE_ENV === 'test' ||
     Boolean(process.env.CI) ||
@@ -70,18 +77,24 @@ function isUpdateNotifierDisabled(): boolean {
  *
  * cache data is stored in `node_modules/.cache/docusaurus/update-notifier.json`
  */
-async function getLatestVersion(): Promise<string | undefined> {
+async function getUpdateCheckCache(): Promise<UpdateCheckCache | undefined> {
   const cache = await readCache();
   if (!cache || Date.now() - cache.lastCheck > CheckIntervalMs) {
     checkLatestVersionInBackground();
   }
-  return cache?.latestVersion;
+  return cache;
 }
 
 async function readCache(): Promise<UpdateCheckCache | undefined> {
   try {
     const cache = (await readJSON(CacheFilePath)) as UpdateCheckCache;
-    return semver.valid(cache.latestVersion) ? cache : undefined;
+    if (!semver.valid(cache.latestVersion)) {
+      return undefined;
+    }
+    if (cache.canaryVersion && !semver.valid(cache.canaryVersion)) {
+      delete cache.canaryVersion;
+    }
+    return cache;
   } catch {
     return undefined;
   }
@@ -97,13 +110,16 @@ function checkLatestVersionInBackground(): void {
   ).unref();
 }
 
-async function getUpgradeCommand(sitePkg: SitePackageJson): Promise<string> {
+async function getUpgradeCommand(
+  sitePkg: SitePackageJson,
+  tag: 'latest' | 'canary',
+): Promise<string> {
   const siteDocusaurusPackagesForUpdate = Object.keys({
     ...sitePkg.dependencies,
     ...sitePkg.devDependencies,
   })
     .filter((p) => p.startsWith('@docusaurus'))
-    .map((p) => p.concat('@latest'))
+    .map((p) => p.concat(`@${tag}`))
     .join(' ');
 
   const yarnVersion = await getYarnVersion();
